@@ -1,4 +1,9 @@
-# OneClick 1.2.1 — Assistente IA com Claude + DigisatWeb
+# OneClick 1.2.2 — Assistente IA com Claude + DigisatWeb
+
+## Novidades da 1.2.2 — Consulta de cidades NFS-e
+- **Emissor Nacional / Cidades Homologadas encontram a cidade em qualquer formato**: "Caxias do Sul - RS", "Caxias do Sul/RS", "Caxias do Sul, RS", com ou sem acento, ou pelo código IBGE. Antes, hífen, barra ou vírgula davam "não homologada".
+- Quando o nome é parcial, **lista todas as cidades encontradas** (ex.: "Porto Alegre" mostra RS, MT, PI e TO, com a de nome exato primeiro). Antes, só aparecia a primeira cidade do arquivo, muitas vezes a errada.
+- "Aproveitamento de Créditos" volta a aparecer (o arquivo grava a tag como `AproveitametoDeCreditos`); também mostra Produção e Padrão Contribuinte RFB. Valores exibidos como Sim/Não.
 
 ## Novidades da 1.2.1
 - Novo `Oneclick.exe` (PyInstaller, arquivo único), sem a dependência PyQt5.

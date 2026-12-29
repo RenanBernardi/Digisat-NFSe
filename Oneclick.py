@@ -15,7 +15,7 @@ import pymongo
 import requests
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
 
-VERSAO = "Versão 1.2.1"
+VERSAO = "Versão 1.2.2"
 
 # Recursos compartilhados na rede interna
 PASTA_REDE = r"\\192.168.0.250\Public\Colaboradores\Suporte\Renan"
@@ -52,9 +52,12 @@ TIPOS_BUSCA = ["CF-e", *TIPOS_DISCRIMINADOR]
 # ---------------------------------------------------------------------------
 
 def tratar_input(texto):
-    texto_sem_espacos = texto.replace(" ", "")
-    result = unicodedata.normalize('NFD', texto_sem_espacos).encode('ascii', 'ignore').decode('utf-8')
-    return str(result).upper().strip()
+    """Normaliza o texto digitado para o formato das tags dos XMLs (ex.: 'Caxias do Sul - RS' -> 'CAXIASDOSULRS').
+
+    Remove acentos, espaços e qualquer símbolo (hífen, barra, vírgula, apóstrofo, ponto).
+    """
+    sem_acentos = unicodedata.normalize('NFD', texto or "").encode('ascii', 'ignore').decode('ascii')
+    return re.sub(r'[^A-Z0-9]', '', sem_acentos.upper())
 
 
 def _texto(elemento, tag, padrao="Não informado"):
@@ -122,79 +125,137 @@ def aplicar_icone(janela):
 # Consulta de cidades (NFS-e)
 # ---------------------------------------------------------------------------
 
-def obter_info_cidade_homologada(cidade_ou_ibge: str):
-    try:
-        root_xml = ET.parse(XML_CIDADES_HOMOLOGADAS).getroot()
-    except FileNotFoundError:
-        raise FileNotFoundError(f"Arquivo não encontrado: {XML_CIDADES_HOMOLOGADAS}")
-    cidade_ou_ibge = tratar_input(cidade_ou_ibge)
-    if not cidade_ou_ibge:
-        return None
+UFS = {"AC", "AL", "AM", "AP", "BA", "CE", "DF", "ES", "GO", "MA", "MG", "MS", "MT", "PA", "PB", "PE",
+       "PI", "PR", "RJ", "RN", "RO", "RR", "RS", "SC", "SE", "SP", "TO"}
+MAX_CIDADES_LISTADAS = 40
 
-    for item in root_xml:
-        if item.tag.startswith(cidade_ou_ibge) or _texto(item, 'CodigoIBGE', '') == cidade_ou_ibge:
-            return {
-                'Cidade': item.tag,
-                'Padrao': _texto(item, 'Padrao'),
-                'ConsultarNotasTomada': _texto(item, 'ConsultarNotasTomada'),
-                'PrestadorObrigatorioTomadas': _texto(item, 'PrestadorObrigatorioTomadas'),
-                'TipoComunicacao': _texto(item, 'TipoComunicacao'),
-                'CodigoIBGE': _texto(item, 'CodigoIBGE'),
-                'Multiservicos': _texto(item, 'Multiservicos'),
-                'Certificado': _texto(item, 'Certificado'),
-                'Login': _texto(item, 'Login'),
-                'Senha': _texto(item, 'Senha'),
-            }
-    return None
+
+def _nome_cidade(tag):
+    """'CAXIASDOSULRS' -> 'CAXIASDOSUL / RS'."""
+    return f"{tag[:-2]} / {tag[-2:]}" if len(tag) > 2 and tag[-2:] in UFS else tag
+
+
+def _sim_nao(valor):
+    return {"true": "Sim", "false": "Não"}.get(str(valor).strip().lower(), valor)
+
+
+def _carregar_xml(caminho):
+    try:
+        return ET.parse(caminho).getroot()
+    except FileNotFoundError:
+        raise FileNotFoundError(f"Arquivo não encontrado: {caminho}")
+
+
+def _buscar_municipios(root_xml, texto, tag_codigo):
+    """Retorna todos os municípios que correspondem ao texto digitado.
+
+    Ordem de prioridade: código IBGE exato -> cidade + UF exata -> nomes que começam com o texto
+    (cidade de nome exato primeiro) -> nomes que contêm o texto.
+    """
+    termo = tratar_input(texto)
+    if not termo:
+        return []
+    itens = list(root_xml)
+    if termo.isdigit():
+        return [item for item in itens if _texto(item, tag_codigo, '') == termo]
+    exatos = [item for item in itens if item.tag == termo]
+    if exatos:
+        return exatos
+    encontrados = [item for item in itens if item.tag.startswith(termo)] or \
+                  [item for item in itens if termo in item.tag]
+    # Ex.: "Porto Alegre" -> PORTOALEGRE/RS antes de PORTOALEGREDOTOCANTINS/TO
+    return sorted(encontrados, key=lambda item: (item.tag[:-2] != termo, item.tag))
+
+
+def _dados_homologada(item):
+    return {
+        'Cidade': _nome_cidade(item.tag),
+        'Padrao': _texto(item, 'Padrao'),
+        'ConsultarNotasTomada': _sim_nao(_texto(item, 'ConsultarNotasTomada')),
+        'PrestadorObrigatorioTomadas': _sim_nao(_texto(item, 'PrestadorObrigatorioTomadas')),
+        'TipoComunicacao': _texto(item, 'TipoComunicacao'),
+        'CodigoIBGE': _texto(item, 'CodigoIBGE'),
+        'Multiservicos': _sim_nao(_texto(item, 'Multiservicos')),
+        'Certificado': _sim_nao(_texto(item, 'Certificado')),
+        'Login': _sim_nao(_texto(item, 'Login')),
+        'Senha': _sim_nao(_texto(item, 'Senha')),
+    }
+
+
+def _dados_nacional(item):
+    convenios = item.find('Convenios')
+    # O arquivo do DigiSat grava "AproveitametoDeCreditos" (sem o "n"); aceita as duas grafias.
+    aproveitamento = _texto(convenios, 'AproveitamentoDeCreditos', '') or \
+                     _texto(convenios, 'AproveitametoDeCreditos', 'Não informado')
+    return {
+        'Cidade': _nome_cidade(item.tag),
+        'CodigoCidade': _texto(item, 'CodigoCidade'),
+        'Homologado': _sim_nao(_texto(item, 'Homologado')),
+        'Producao': _sim_nao(_texto(item, 'Producao')),
+        'EmissorNacional': _sim_nao(_texto(convenios, 'EmissorNacional')),
+        'AmbienteNacional': _sim_nao(_texto(convenios, 'AmbienteNacional')),
+        'PadraoContribuinteRFB': _sim_nao(_texto(convenios, 'PadraoContribuinteRFB')),
+        'MAN': _sim_nao(_texto(convenios, 'MAN')),
+        'AproveitamentoDeCreditos': _sim_nao(aproveitamento),
+    }
+
+
+def buscar_cidades_homologadas(cidade_ou_ibge: str):
+    root_xml = _carregar_xml(XML_CIDADES_HOMOLOGADAS)
+    return [_dados_homologada(item) for item in _buscar_municipios(root_xml, cidade_ou_ibge, 'CodigoIBGE')]
+
+
+def buscar_cidades_nacional(cidade_ou_codigo: str):
+    root_xml = _carregar_xml(XML_MUNICIPIOS_NACIONAL)
+    return [_dados_nacional(item) for item in _buscar_municipios(root_xml, cidade_ou_codigo, 'CodigoCidade')]
+
+
+def obter_info_cidade_homologada(cidade_ou_ibge: str):
+    resultados = buscar_cidades_homologadas(cidade_ou_ibge)
+    return resultados[0] if resultados else None
 
 
 def obter_info_cidade_nacional(cidade_ou_codigo: str):
-    try:
-        root_xml = ET.parse(XML_MUNICIPIOS_NACIONAL).getroot()
-    except FileNotFoundError:
-        raise FileNotFoundError(f"Arquivo não encontrado: {XML_MUNICIPIOS_NACIONAL}")
-    cidade_ou_codigo = tratar_input(cidade_ou_codigo)
-    if not cidade_ou_codigo:
-        return None
-
-    for item in root_xml:
-        if _texto(item, 'CodigoCidade', '') == cidade_ou_codigo or item.tag.startswith(cidade_ou_codigo):
-            convenios = item.find('Convenios')
-            return {
-                'Cidade': item.tag,
-                'CodigoCidade': _texto(item, 'CodigoCidade'),
-                'Homologado': _texto(item, 'Homologado'),
-                'EmissorNacional': _texto(convenios, 'EmissorNacional'),
-                'AmbienteNacional': _texto(convenios, 'AmbienteNacional'),
-                'MAN': _texto(convenios, 'MAN'),
-                'AproveitamentoDeCreditos': _texto(convenios, 'AproveitamentoDeCreditos', 'Não encontrado'),
-            }
-    return None
+    resultados = buscar_cidades_nacional(cidade_ou_codigo)
+    return resultados[0] if resultados else None
 
 
-def _pesquisar_cidade(funcao_busca, mensagem_nao_encontrada):
+def _pesquisar_cidade(funcao_busca, mensagem_nao_encontrada, resumo):
     cidade_ou_codigo = cidade_entry.get().strip()
     if not cidade_ou_codigo:
         mostrar_resultado([("Por favor, informe o nome da cidade + UF ou o código IBGE.", "warning")])
         return
     try:
-        result = funcao_busca(cidade_ou_codigo)
+        resultados = funcao_busca(cidade_ou_codigo)
     except Exception as exc:
         mostrar_resultado([(f"Erro ao ler o arquivo de cidades: {exc}", "error")])
         return
 
-    if result:
-        mostrar_resultado([(f"{chave}: {valor}", None) for chave, valor in result.items()])
-    else:
+    if not resultados:
         mostrar_resultado([(mensagem_nao_encontrada.format(cidade_ou_codigo), "warning")])
+    elif len(resultados) == 1:
+        mostrar_resultado([(f"{chave}: {valor}", "ok" if chave == "Cidade" else None)
+                           for chave, valor in resultados[0].items()])
+    else:
+        linhas = [(f"{len(resultados)} cidades encontradas para '{cidade_ou_codigo}'.", "ok"),
+                  ("Digite cidade + UF (ou o código IBGE) para ver todos os detalhes.", "warning"), ("", None)]
+        linhas += [(resumo(dados), None) for dados in resultados[:MAX_CIDADES_LISTADAS]]
+        if len(resultados) > MAX_CIDADES_LISTADAS:
+            linhas.append((f"... e mais {len(resultados) - MAX_CIDADES_LISTADAS}. Refine a busca.", "warning"))
+        mostrar_resultado(linhas)
 
 
 def pesquisar_cidade_homologada():
-    _pesquisar_cidade(obter_info_cidade_homologada, "Cidade ou código IBGE '{}' não homologada.")
+    _pesquisar_cidade(
+        buscar_cidades_homologadas, "Cidade ou código IBGE '{}' não homologada.",
+        lambda d: f"• {d['Cidade']}  —  IBGE {d['CodigoIBGE']}  |  Padrão: {d['Padrao']}")
 
 
 def pesquisar_cidade_nacional():
-    _pesquisar_cidade(obter_info_cidade_nacional, "Cidade '{}' não homologada no Nacional.")
+    _pesquisar_cidade(
+        buscar_cidades_nacional, "Cidade ou código '{}' não encontrada no Nacional.",
+        lambda d: (f"• {d['Cidade']}  —  {d['CodigoCidade']}  |  Emissor Nacional: {d['EmissorNacional']}"
+                   f"  |  Ambiente Nacional: {d['AmbienteNacional']}"))
 
 
 # ---------------------------------------------------------------------------

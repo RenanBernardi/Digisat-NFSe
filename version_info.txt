@@ -1,16 +1,16 @@
 # Metadados do Oneclick.exe (Propriedades > Detalhes)
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(1, 2, 1, 0), prodvers=(1, 2, 1, 0), mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  ffi=FixedFileInfo(filevers=(1, 2, 2, 0), prodvers=(1, 2, 2, 0), mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
     StringFileInfo([StringTable('041604B0', [
       StringStruct('CompanyName', 'DigiSat Tecnologia - Suporte'),
       StringStruct('FileDescription', 'OneClick - Central de Ferramentas do Suporte'),
-      StringStruct('FileVersion', '1.2.1'),
+      StringStruct('FileVersion', '1.2.2'),
       StringStruct('InternalName', 'Oneclick'),
       StringStruct('LegalCopyright', 'Desenvolvido por Renan Bernardi Haefliger'),
       StringStruct('OriginalFilename', 'Oneclick.exe'),
       StringStruct('ProductName', 'OneClick'),
-      StringStruct('ProductVersion', '1.2.1')])]),
+      StringStruct('ProductVersion', '1.2.2')])]),
     VarFileInfo([VarStruct('Translation', [0x0416, 1200])])
   ]
 )
