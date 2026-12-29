@@ -2,10 +2,15 @@
 from datetime import date
 from pathlib import Path
 import os
+import sys
 
 from dotenv import load_dotenv
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
+# No Oneclick.exe (PyInstaller) o código roda de uma pasta temporária; o .env fica ao lado do .exe.
+if getattr(sys, "frozen", False):
+    ROOT_DIR = Path(sys.executable).resolve().parent
+else:
+    ROOT_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT_DIR / ".env")
 
 

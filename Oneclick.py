@@ -15,7 +15,7 @@ import pymongo
 import requests
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
 
-VERSAO = "Versão 1.2.0"
+VERSAO = "Versão 1.2.1"
 
 # Recursos compartilhados na rede interna
 PASTA_REDE = r"\\192.168.0.250\Public\Colaboradores\Suporte\Renan"

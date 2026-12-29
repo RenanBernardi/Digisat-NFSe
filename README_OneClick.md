@@ -1,4 +1,9 @@
-# OneClick 1.2.0 — Assistente IA com Claude + DigisatWeb
+# OneClick 1.2.1 — Assistente IA com Claude + DigisatWeb
+
+## Novidades da 1.2.1
+- Novo `Oneclick.exe` (PyInstaller, arquivo único), sem a dependência PyQt5.
+- No executável, o `.env` é lido da **mesma pasta do `Oneclick.exe`** (antes procuraria na pasta temporária do PyInstaller).
+- Para usar o executável: copie `Oneclick.exe` e um `.env` preenchido (modelo em `.env.example`) para a mesma pasta. O `.env` nunca vai para o Git.
 
 Esta atualização modifica exclusivamente o projeto OneClick. O Jason não é utilizado.
 
