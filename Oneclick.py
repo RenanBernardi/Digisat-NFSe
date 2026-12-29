@@ -1,317 +1,515 @@
-import tkinter as tk
-from tkinter import Tk
-from PIL import Image, ImageTk, ImageDraw, ImageFont, ImageOps
-from xml.etree import ElementTree as ET
-import unicodedata
+import ctypes
 import os
-import subprocess
-from PyQt5.QtWidgets import QApplication, QMainWindow, QPushButton, QMessageBox
-import ctypes
-import shutil
-from datetime import datetime
-from urllib.parse import quote_plus
-import pymongo
-import ctypes
-from tkinter import messagebox, ttk
-from PIL import Image, ImageTk, ImageEnhance
-from datetime import datetime, timedelta
 import platform
-import requests
 import re
-def tratar_input(texto):
-    texto_sem_espacos = texto.replace(" ","")
-    result = unicodedata.normalize('NFD', texto_sem_espacos).encode('ascii', 'ignore').decode('utf-8')
-    return str(result).upper().strip()
+import shutil
+import subprocess
+import threading
+import tkinter as tk
+import unicodedata
+from datetime import datetime, timedelta
+from tkinter import filedialog, messagebox, ttk
+from xml.etree import ElementTree as ET
 
-def obter_info_cidade_homologada(cidade_ou_ibge: str) -> dict:
-    try:
-        tree = ET.parse('C:\\DigiSat\\SuiteG6\\Servidor\\Nfse\\CidadesHomologadas.xml')
-        root = tree.getroot()
-        cidade_ou_ibge = tratar_input(cidade_ou_ibge)
+import pymongo
+import requests
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
 
-        for item in root:
-            print(f"Cidade no XML: {item.tag}")
-            if item.tag.startswith(cidade_ou_ibge) or item.find('CodigoIBGE').text == cidade_ou_ibge:
-                
-                return {
-                    'Padrao': item.find('Padrao').text,
-                    'ConsultarNotasTomada': item.find('ConsultarNotasTomada').text,
-                    'PrestadorObrigatorioTomadas': item.find('PrestadorObrigatorioTomadas').text,
-                    'TipoComunicacao': item.find('TipoComunicacao').text,
-                    'CodigoIBGE': item.find('CodigoIBGE').text,
-                    'Multiservicos': item.find('Multiservicos').text,
-                    'Certificado': item.find('Certificado').text,
-                    'Login': item.find('Login').text,
-                    'Senha': item.find('Senha').text,
-                    
-                }
-        return None
-    except Exception as e:
-        print(f"Erro durante a execução: {e}")
-        return None
+VERSAO = "Versão 1.2.0"
+
+# Recursos compartilhados na rede interna
+PASTA_REDE = r"\\192.168.0.250\Public\Colaboradores\Suporte\Renan"
+PASTA_HOMOLOGACAO = os.path.join(PASTA_REDE, "DigisatHomologacao")
+CAMINHO_LOGO = os.path.join(PASTA_HOMOLOGACAO, "logo.png")
+CAMINHO_ICONE = os.path.join(PASTA_HOMOLOGACAO, "icone.ico")
+CAMINHO_NFSE = os.path.join(PASTA_REDE, "NFSe.jpg")
+BAT_SINCRONIZADOR = os.path.join(PASTA_HOMOLOGACAO, "sincronizadormongo.bat")
+BAT_REPARO_MONGO = os.path.join(PASTA_HOMOLOGACAO, "repairmongodb.bat")
+
+# Arquivos locais do DigiSat
+XML_CIDADES_HOMOLOGADAS = r"C:\DigiSat\SuiteG6\Servidor\Nfse\CidadesHomologadas.xml"
+XML_MUNICIPIOS_NACIONAL = r"C:\DigiSat\SuiteG6\Servidor\NfseNacional\MunicipiosConveniados.xml"
+PASTA_DADOS = r"C:\DigiSat\SuiteG6\Dados"
+PASTA_BACKUP_PADRAO = r"D:\DadosBkp"
+PASTAS_PERMISSAO = [r"C:\DigiSat", r"C:\Program Files\TecnoSpeed"]
+SERVICOS_DIGISAT = ["MongoDBDigisat", "SincronizadorDigisat"]
+
+URL_MONITOR_PREFEITURAS = "https://monitorprefeituras.webmaniabr.com/v2/components.json"
+
+TOP_COLOR = (1, 144, 246)     # Azul claro (topo)
+BOTTOM_COLOR = (5, 25, 49)    # Azul escuro (base)
+
+TIPOS_DISCRIMINADOR = {
+    "NFC-e": "NotaFiscalConsumidorEletronica",
+    "NF-e Saída": "NotaFiscalEletronicaSaida",
+    "NF-e Entrada": "NotaFiscalEletronicaEntrada",
+}
+TIPOS_BUSCA = ["CF-e", *TIPOS_DISCRIMINADOR]
+
+
+# ---------------------------------------------------------------------------
+# Utilitários gerais
+# ---------------------------------------------------------------------------
 
 def tratar_input(texto):
     texto_sem_espacos = texto.replace(" ", "")
     result = unicodedata.normalize('NFD', texto_sem_espacos).encode('ascii', 'ignore').decode('utf-8')
-    return str(result).upper().strip()   
+    return str(result).upper().strip()
 
-def obter_info_cidade_nacional(cidade_ou_codigo: str) -> dict:
-    try:
-        tree = ET.parse('C:\\DigiSat\\SuiteG6\\Servidor\\NfseNacional\\MunicipiosConveniados.xml')
-        root = tree.getroot()
-        cidade_ou_codigo = tratar_input(cidade_ou_codigo)
 
-        for item in root:
-            print(f"Cidade No XML: {item.tag}")
-           
-            if item.find(f"CodigoCidade").text == cidade_ou_codigo or item.tag.startswith(cidade_ou_codigo):
-                convenios = item.find('Convenios')
-                return {
-                    'CodigoCidade': item.find('CodigoCidade').text,
-                    'Homologado': item.find('Homologado').text,
-                    'EmissorNacional': convenios.find('EmissorNacional').text,
-                    'AmbienteNacional': convenios.find('AmbienteNacional').text,
-                    'MAN': convenios.find('MAN').text,
-                    'AproveitamentoDeCreditos': convenios.find('AproveitamentoDeCreditos').text if convenios.find('AproveitamentoDeCreditos') is not None else 'Não encontrado'
-                }
-         
-        return None
-    except Exception as e:
-        print(f"Erro durante a pesquisa: {e}")
-        return None
-     
-def pesquisar_cidade_homologada():
-    cidade_ou_codigo = cidade_entry.get()
-    if cidade_ou_codigo:
-        result = obter_info_cidade_homologada(cidade_ou_codigo)
+def _texto(elemento, tag, padrao="Não informado"):
+    """Lê o texto de um subelemento XML sem quebrar quando ele não existe."""
+    if elemento is None:
+        return padrao
+    filho = elemento.find(tag)
+    if filho is None or filho.text is None:
+        return padrao
+    return filho.text.strip()
 
-        if result:
-            resultado_text.delete(1.0, tk.END)
-            for key, value in result.items():
-                resultado_text.insert(tk.END, f"{key}: {value}\n")
-        else:
-            resultado_text.delete(1.0, tk.END)
-            resultado_text.insert(tk.END, f"Cidade ou código IBGE'{cidade_ou_codigo}' Não homologada.")
-    else:
+
+def executar_em_segundo_plano(tarefa, ao_concluir, botoes=()):
+    """Executa `tarefa` numa thread e chama `ao_concluir(resultado, erro)` na thread da interface.
+
+    Evita que a janela congele durante operações demoradas (MongoDB, rede, cópia de arquivos).
+    """
+    estado = {}
+
+    def worker():
+        try:
+            estado["resultado"] = tarefa()
+        except Exception as exc:  # noqa: BLE001 - o erro é exibido ao usuário
+            estado["erro"] = exc
+
+    for botao in botoes:
+        botao.config(state="disabled")
+    root.config(cursor="watch")
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+
+    def verificar():
+        if thread.is_alive():
+            root.after(150, verificar)
+            return
+        for botao in botoes:
+            botao.config(state="normal")
+        root.config(cursor="")
+        ao_concluir(estado.get("resultado"), estado.get("erro"))
+
+    root.after(150, verificar)
+
+
+def mostrar_resultado(linhas, limpar=True):
+    """Escreve no painel de resultados. `linhas` é uma lista de (texto, tag ou None)."""
+    if limpar:
         resultado_text.delete(1.0, tk.END)
-        resultado_text.insert(tk.END, f"Por favor, coloque o nome da cidade ou o código IBGE.")
+    for texto, tag in linhas:
+        if tag:
+            resultado_text.insert(tk.END, texto + "\n", tag)
+        else:
+            resultado_text.insert(tk.END, texto + "\n")
+    resultado_text.see("1.0")
+
+
+def aplicar_icone(janela):
+    try:
+        if os.path.exists(CAMINHO_ICONE):
+            janela.iconbitmap(CAMINHO_ICONE)
+    except Exception as exc:
+        print(f"Ícone indisponível: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Consulta de cidades (NFS-e)
+# ---------------------------------------------------------------------------
+
+def obter_info_cidade_homologada(cidade_ou_ibge: str):
+    try:
+        root_xml = ET.parse(XML_CIDADES_HOMOLOGADAS).getroot()
+    except FileNotFoundError:
+        raise FileNotFoundError(f"Arquivo não encontrado: {XML_CIDADES_HOMOLOGADAS}")
+    cidade_ou_ibge = tratar_input(cidade_ou_ibge)
+    if not cidade_ou_ibge:
+        return None
+
+    for item in root_xml:
+        if item.tag.startswith(cidade_ou_ibge) or _texto(item, 'CodigoIBGE', '') == cidade_ou_ibge:
+            return {
+                'Cidade': item.tag,
+                'Padrao': _texto(item, 'Padrao'),
+                'ConsultarNotasTomada': _texto(item, 'ConsultarNotasTomada'),
+                'PrestadorObrigatorioTomadas': _texto(item, 'PrestadorObrigatorioTomadas'),
+                'TipoComunicacao': _texto(item, 'TipoComunicacao'),
+                'CodigoIBGE': _texto(item, 'CodigoIBGE'),
+                'Multiservicos': _texto(item, 'Multiservicos'),
+                'Certificado': _texto(item, 'Certificado'),
+                'Login': _texto(item, 'Login'),
+                'Senha': _texto(item, 'Senha'),
+            }
+    return None
+
+
+def obter_info_cidade_nacional(cidade_ou_codigo: str):
+    try:
+        root_xml = ET.parse(XML_MUNICIPIOS_NACIONAL).getroot()
+    except FileNotFoundError:
+        raise FileNotFoundError(f"Arquivo não encontrado: {XML_MUNICIPIOS_NACIONAL}")
+    cidade_ou_codigo = tratar_input(cidade_ou_codigo)
+    if not cidade_ou_codigo:
+        return None
+
+    for item in root_xml:
+        if _texto(item, 'CodigoCidade', '') == cidade_ou_codigo or item.tag.startswith(cidade_ou_codigo):
+            convenios = item.find('Convenios')
+            return {
+                'Cidade': item.tag,
+                'CodigoCidade': _texto(item, 'CodigoCidade'),
+                'Homologado': _texto(item, 'Homologado'),
+                'EmissorNacional': _texto(convenios, 'EmissorNacional'),
+                'AmbienteNacional': _texto(convenios, 'AmbienteNacional'),
+                'MAN': _texto(convenios, 'MAN'),
+                'AproveitamentoDeCreditos': _texto(convenios, 'AproveitamentoDeCreditos', 'Não encontrado'),
+            }
+    return None
+
+
+def _pesquisar_cidade(funcao_busca, mensagem_nao_encontrada):
+    cidade_ou_codigo = cidade_entry.get().strip()
+    if not cidade_ou_codigo:
+        mostrar_resultado([("Por favor, informe o nome da cidade + UF ou o código IBGE.", "warning")])
+        return
+    try:
+        result = funcao_busca(cidade_ou_codigo)
+    except Exception as exc:
+        mostrar_resultado([(f"Erro ao ler o arquivo de cidades: {exc}", "error")])
+        return
+
+    if result:
+        mostrar_resultado([(f"{chave}: {valor}", None) for chave, valor in result.items()])
+    else:
+        mostrar_resultado([(mensagem_nao_encontrada.format(cidade_ou_codigo), "warning")])
+
+
+def pesquisar_cidade_homologada():
+    _pesquisar_cidade(obter_info_cidade_homologada, "Cidade ou código IBGE '{}' não homologada.")
+
 
 def pesquisar_cidade_nacional():
-    cidade_ou_codigo = cidade_entry.get()
-    if cidade_ou_codigo:
-        result = obter_info_cidade_nacional(cidade_ou_codigo)
+    _pesquisar_cidade(obter_info_cidade_nacional, "Cidade '{}' não homologada no Nacional.")
 
-        if result:
-            resultado_text.delete(1.0, tk.END)
-            for key, value in result.items():
-                resultado_text.insert(tk.END, f"{key}: {value}\n")
-        else:
-            resultado_text.delete(1.0, tk.END)
-            resultado_text.insert(tk.END, f"Cidade '{cidade_ou_codigo}' Não homologada no Nacional.")
-    else:
-        resultado_text.delete(1.0, tk.END)
-        resultado_text.insert(tk.END, f"Por favor, coloque o nome da cidade ou o código IBGE.")    
+
+# ---------------------------------------------------------------------------
+# Ferramentas de sistema (permissões, serviços, backup, reparo)
+# ---------------------------------------------------------------------------
+
+def eh_administrador():
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
 
 def run_as_administrator(command):
+    """Abre um prompt elevado (UAC) que executa o comando e aguarda o usuário ler o resultado."""
     shell32 = ctypes.windll.shell32
-    if shell32.ShellExecuteW(None, "runas", "cmd.exe", f"/c {command}", None, 1) <= 32:
-        raise RuntimeError("Falha ao executar como administrador.")
+    parametros = f'/s /k "{command}"'
+    if shell32.ShellExecuteW(None, "runas", "cmd.exe", parametros, None, 1) <= 32:
+        raise RuntimeError("Falha ao executar como administrador (UAC negado ou indisponível).")
+
+
+def executar_comandos(comandos):
+    """Executa comandos de shell. Retorna lista de (comando, código, saída) ou None se delegou ao UAC."""
+    if not eh_administrador():
+        run_as_administrator(" & ".join(comandos))
+        return None
+
+    resultados = []
+    for comando in comandos:
+        proc = subprocess.run(comando, shell=True, capture_output=True,
+                              text=True, encoding="cp850", errors="replace")
+        saida = (proc.stdout + proc.stderr).strip()
+        codigo = proc.returncode
+        if comando.startswith("net stop") and "3521" in saida:
+            codigo, saida = 0, "Serviço já estava parado."
+        resultados.append((comando, codigo, saida))
+    return resultados
+
+
+def _exibir_resultado_comandos(titulo, resultados, erro, mensagem_sucesso):
+    if erro:
+        messagebox.showerror(titulo, str(erro))
+        return
+    if resultados is None:
+        messagebox.showinfo(titulo, "Comandos enviados para um prompt de administrador.\n"
+                                    "Confira o resultado na janela que foi aberta.")
+        return
+    falhas = [(cmd, cod, saida) for cmd, cod, saida in resultados if cod != 0]
+    linhas = [(f"{'OK' if cod == 0 else 'FALHA'} ({cod}): {cmd}", "ok" if cod == 0 else "error")
+              for cmd, cod, _ in resultados]
+    for cmd, cod, saida in falhas:
+        if saida:
+            linhas.append((saida[-400:], None))
+    mostrar_resultado(linhas)
+    if falhas:
+        messagebox.showwarning(titulo, f"{len(falhas)} comando(s) falharam. Veja os detalhes no painel.")
+    else:
+        messagebox.showinfo(titulo, mensagem_sucesso)
 
 
 def conceder_permissao():
-    pastas = ["C:\\DigiSat", "C:\\Program Files\\TecnoSpeed"]
+    pastas = [p for p in PASTAS_PERMISSAO if os.path.exists(p)]
+    if not pastas:
+        messagebox.showwarning("Permissões", "Nenhuma das pastas foi encontrada:\n" + "\n".join(PASTAS_PERMISSAO))
+        return
+    if not messagebox.askyesno("Permissões", "Conceder controle total para 'Todos' nas pastas abaixo?\n\n"
+                                             + "\n".join(pastas)):
+        return
+    # *S-1-1-0 = grupo "Todos"/"Everyone", independente do idioma do Windows.
+    comandos = [f'icacls "{p}" /grant *S-1-1-0:(OI)(CI)F /T /C /Q' for p in pastas]
+    executar_em_segundo_plano(
+        lambda: executar_comandos(comandos),
+        lambda res, err: _exibir_resultado_comandos("Permissões", res, err, "Permissões alteradas :)"),
+        botoes=(conceder_permissao_button,),
+    )
 
-    for pasta in pastas:
-        comando = f'cacls "{pasta}" /E /T /C /G "Todos":F'
-        subprocess.run(comando, shell=True)
-        messagebox.showinfo("Sucesso", "Permissões Alteradas :)")
 
 def parar_servicos():
-    try:
-        caminho_bat = r'\\192.168.0.250\Public\Colaboradores\Suporte\Renan\DigisatHomologacao\sincronizadormongo.bat'
-        run_as_administrator(caminho_bat)
-        subprocess.run(['net', 'stop', 'MongoDBDigisat'], shell=True, check=True)
-# Iniciar o serviço SincronizadorDigisat
-        subprocess.run(['net', 'stop', 'SincronizadorDigisat'], shell=True, check=True)
-        messagebox.showinfo("Sucesso", "Serviços parados! :)")
-    except Exception as e:
-        print(f"Erro ao parar os processos: {e}")
-  
-def executar_backup():
-    try:
-        origem = r'C:\DigiSat\SuiteG6\Dados'
-        destino = r'D:\DadosBkp'
-        if not os.path.exists(destino):
-            os.makedirs(destino)
-        # Executar a cópia de arquivos usando shutil
-        shutil.copytree(origem, destino, dirs_exist_ok=True)
-        messagebox.showinfo("Backup", "Backup gerado com sucesso! :)")
-    except Exception as e:
-        messagebox.showinfo("Error", f"Erro ao executar o backup: {e}")
+    if not messagebox.askyesno("Parar Serviços", "Parar os serviços " + ", ".join(SERVICOS_DIGISAT) + "?"):
+        return
+    comandos = []
+    if os.path.exists(BAT_SINCRONIZADOR):
+        comandos.append(f'call "{BAT_SINCRONIZADOR}"')
+    comandos += [f"net stop {servico}" for servico in SERVICOS_DIGISAT]
+    executar_em_segundo_plano(
+        lambda: executar_comandos(comandos),
+        lambda res, err: _exibir_resultado_comandos("Parar Serviços", res, err, "Serviços parados! :)"),
+        botoes=(parar_servicos_button,),
+    )
+
 
 def repair_mongo():
+    if not os.path.exists(BAT_REPARO_MONGO):
+        messagebox.showerror("Reparar Mongo", f"Script não encontrado ou rede indisponível:\n{BAT_REPARO_MONGO}")
+        return
+    if not messagebox.askyesno("Reparar Mongo", "Executar o reparo do MongoDB agora?"):
+        return
+    executar_em_segundo_plano(
+        lambda: executar_comandos([f'call "{BAT_REPARO_MONGO}"']),
+        lambda res, err: _exibir_resultado_comandos("Reparar Mongo", res, err, "Reparo do Mongo concluído :)"),
+        botoes=(repair_mongo_button,),
+    )
+
+
+def servico_em_execucao(nome):
     try:
-        caminho_bat = r'\\192.168.0.250\\Public\\Colaboradores\\Suporte\\Renan\\DigisatHomologacao\\repairmongodb.bat'
-        subprocess.run(caminho_bat, shell=True, check=True)
-        messagebox.showinfo("Sucesso", "Reparo do mongo com sucesso :)")
-    except Exception as e:
-        print("Erro"f"Erro ao executar a função: {e}")
+        proc = subprocess.run(["sc", "query", nome], capture_output=True, text=True,
+                              encoding="cp850", errors="replace")
+        return "RUNNING" in proc.stdout
+    except Exception:
+        return False
+
+
+def executar_backup():
+    if not os.path.exists(PASTA_DADOS):
+        messagebox.showerror("Backup", f"Pasta de dados não encontrada:\n{PASTA_DADOS}")
+        return
+
+    if servico_em_execucao("MongoDBDigisat"):
+        if not messagebox.askyesno(
+                "Backup", "O serviço MongoDBDigisat está em execução e o backup pode ficar inconsistente.\n"
+                          "Recomendado: use 'Parar Serviços' antes.\n\nDeseja continuar mesmo assim?"):
+            return
+
+    base = PASTA_BACKUP_PADRAO
+    if not os.path.exists(os.path.splitdrive(base)[0] + "\\"):
+        base = filedialog.askdirectory(title="Unidade D: não encontrada. Escolha onde salvar o backup")
+        if not base:
+            return
+
+    destino = os.path.join(base, "Dados_" + datetime.now().strftime("%Y%m%d_%H%M%S"))
+
+    def copiar():
+        shutil.copytree(PASTA_DADOS, destino)
+        return destino
+
+    def concluir(resultado, erro):
+        if erro:
+            messagebox.showerror("Backup", f"Erro ao executar o backup: {erro}")
+        else:
+            mostrar_resultado([(f"Backup salvo em: {resultado}", "ok")])
+            messagebox.showinfo("Backup", f"Backup gerado com sucesso! :)\n\n{resultado}")
+
+    mostrar_resultado([("Copiando dados... aguarde.", "warning")])
+    executar_em_segundo_plano(copiar, concluir, botoes=(executar_backup_button,))
+
+
+# ---------------------------------------------------------------------------
+# Busca e exportação de XML
+# ---------------------------------------------------------------------------
 
 documentos = []
+ultima_busca = {}
+
+
+def _parse_data_usuario(valor, campo):
+    valor = valor.strip()
+    for formato in ("%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(valor, formato)
+        except ValueError:
+            continue
+    raise ValueError(f"{campo} inválida: '{valor}'. Use AAAA-MM-DD ou DD/MM/AAAA.")
+
+
+def consultar_documentos_xml(tipo_busca, inicio, fim):
+    """Busca no MongoDB os XMLs do tipo e período informados. Retorna lista de dicts simplificados."""
+    from assistente_ia.config import MONGODB_URI, MONGODB_DATABASE, MONGODB_COLLECTION
+    if not MONGODB_URI:
+        raise RuntimeError("Configure MONGODB_URI no arquivo .env antes de buscar XML.")
+
+    filtro = {"DataHoraEmissao": {"$gte": inicio, "$lt": fim + timedelta(days=1)}}
+    if tipo_busca == "CF-e":
+        filtro["XmlTexto"] = {"$nin": [None, ""]}
+    else:
+        filtro["Historicos"] = {"$elemMatch": {"Xml": {"$nin": [None, ""]}}}
+    projecao = {"XmlTexto": 1, "Historicos.Xml": 1, "ChaveAcesso": 1, "Numero": 1,
+                "Situacao.Descricao": 1, "_t": 1}
+
+    encontrados = []
+    with pymongo.MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000) as client:
+        collection = client[MONGODB_DATABASE][MONGODB_COLLECTION]
+        for documento in collection.find(filtro, projecao):
+            if tipo_busca == "CF-e":
+                xml = documento.get("XmlTexto")
+            else:
+                if TIPOS_DISCRIMINADOR[tipo_busca] not in (documento.get("_t") or []):
+                    continue
+                xmls = [h.get("Xml") for h in documento.get("Historicos") or [] if isinstance(h, dict) and h.get("Xml")]
+                # Mantém o comportamento anterior: o último histórico com XML é o que fica no arquivo.
+                xml = xmls[-1] if xmls else None
+            if not xml:
+                continue
+
+            situacao = documento.get("Situacao") or {}
+            descricao = str(situacao.get("Descricao") or "") if isinstance(situacao, dict) else ""
+            encontrados.append({
+                "xml": xml,
+                "chave": str(documento.get("ChaveAcesso") or ""),
+                "numero": str(documento.get("Numero") or ""),
+                "cancelado": tratar_input(descricao).startswith("CANCEL"),
+            })
+    return encontrados
+
 
 def buscar():
-    global documentos
+    tipo_busca = var_tipo_busca.get()
     try:
-        data_inicio = entry_data_inicio.get()
-        data_fim = entry_data_fim.get()
-        tipo_busca = var_tipo_busca.get()
-        # Configurações de conexão
-        CLIENT_USER = "root"
-        CLIENT_IP = "127.0.0.1"
-        CLIENT_PASSWORD = "|cSFu@5rFv#h8*="
-        CLIENT_PORT = 12220
-        DATABASE_NAME = "DigisatServer"
-        COLLECTION_NAME = "Movimentacoes"
-    
+        inicio = _parse_data_usuario(entry_data_inicio.get(), "Data início")
+        fim = _parse_data_usuario(entry_data_fim.get(), "Data fim")
+    except ValueError as exc:
+        messagebox.showwarning("Aviso", str(exc))
+        return
+    if fim < inicio:
+        messagebox.showwarning("Aviso", "A data fim não pode ser anterior à data início.")
+        return
 
-        # Escapar nome de usuário e senha
-        escaped_user = quote_plus(CLIENT_USER)
-        escaped_password = quote_plus(CLIENT_PASSWORD)
-
-        # URI de conexão para o MongoDB local
-        MONGO_STRING = f"mongodb://{escaped_user}:{escaped_password}@{CLIENT_IP}:{CLIENT_PORT}/?authSource=admin"
-
-        # Conectar ao MongoDB
-        client = pymongo.MongoClient(MONGO_STRING)
-        db = client[DATABASE_NAME]
-        collection = db[COLLECTION_NAME]
-
+    def concluir(resultado, erro):
         documentos.clear()
-        query = {}
-        
-        if tipo_busca in ["CF-e", "NFC-e", "NF-e Saída", "NF-e Entrada"]:
-                if data_inicio and data_fim:
-                    try:
-                        data_inicio_dt = datetime.strptime(data_inicio, "%Y-%m-%d")
-                        data_fim_dt = datetime.strptime(data_fim, "%Y-%m-%d")
-                        data_fim_dt += timedelta(days=1)  # Para incluir o dia final completo
-                        query["DataHoraEmissao"] = {"$gte": data_inicio_dt, "$lt": data_fim_dt}
-                    except ValueError:
-                        messagebox.showwarning("Aviso", "Formato de data inválido. Use AAAA-MM-DD.")
-                
-        documentos_encontrados = collection.find(query)
-        for documento in documentos_encontrados:
-                if tipo_busca == "CF-e":
-                    if "XmlTexto" in documento:
-                        documentos.append(documento)
-                elif tipo_busca == "NFC-e": 
-                        _t = documento.get("_t",{})
-                        if "NotaFiscalConsumidorEletronica" in _t:
-                            Historicos = documento.get("Historicos", [])
-                            for historico in Historicos:                               
-                                    xml = historico.get("Xml")
-                                    if xml:
-                                        documento_copia = documento.copy()
-                                        documento_copia["Xml"] = xml
-                                        documentos.append(documento_copia)
-                                        print(f"Documento adicionado: {documento_copia}")
-                                    else:
-                                        print(f"Valor de 'Xml' encontrado: {xml}")   
-
-                elif tipo_busca == "NF-e Saída":
-                        _t = documento.get("_t",{})
-                        if "NotaFiscalEletronicaSaida" in _t:
-                            Historicos = documento.get("Historicos", [])
-                            for historico in Historicos:
-                                xml = historico.get("Xml")
-                                if xml:
-                                    documento_copia = documento.copy()
-                                    documento_copia["Xml"] = xml
-                                    documentos.append(documento_copia)
-                                    print(f"Documento adicionado: {documento_copia}")
-                                else:
-                                    print(f"Valor de 'Xml' encontrado: {xml}")
-                elif tipo_busca == "NF-e Entrada":
-                    _t= documento.get("_t",{})
-                    if "NotaFiscalEletronicaEntrada" in _t:
-                        Historicos = documento.get("Historicos",[])
-                        for historico in Historicos:
-                            xml = historico.get("Xml")
-                            if xml:
-                                documento_copia = documento.copy()
-                                documento_copia["Xml"] = xml
-                                documentos.append(documento_copia)
-                                print(f"Documento adicionado: {documento_copia}")
-                            else:
-                                print(f"Valor de 'Xml' encontrado: {xml}")
-
+        if erro:
+            mostrar_resultado([(f"Erro na busca: {erro}", "error")])
+            messagebox.showerror("Erro", str(erro))
+            return
+        documentos.extend(resultado)
+        ultima_busca.update(tipo=tipo_busca, inicio=inicio, fim=fim)
+        cancelados = sum(1 for d in documentos if d["cancelado"])
         if documentos:
-            messagebox.showinfo("Sucesso", "Documentos encontrados. Prontos para exportar.")
+            mostrar_resultado([
+                (f"{tipo_busca}: {len(documentos)} documento(s) encontrado(s)", "ok"),
+                (f"Período: {inicio:%d/%m/%Y} a {fim:%d/%m/%Y}", None),
+                (f"Cancelados: {cancelados}", None),
+                ("Clique em 'Exportar XML' para salvar.", None),
+            ])
         else:
-            messagebox.showwarning("Aviso", "Nenhum documento válido encontrado.")
-    except Exception as e:
-        documentos.clear()
-        messagebox.showerror("Erro", str(e))
+            mostrar_resultado([(f"Nenhum {tipo_busca} com XML no período informado.", "warning")])
+
+    mostrar_resultado([(f"Buscando {tipo_busca}... aguarde.", "warning")])
+    executar_em_segundo_plano(lambda: consultar_documentos_xml(tipo_busca, inicio, fim), concluir,
+                              botoes=(button_buscar, button_exportar))
+
 
 def get_desktop_path():
     if platform.system() == "Windows":
         import winreg
         try:
             key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders')
-            desktop = winreg.QueryValueEx(key, "Desktop")[0]
-            return desktop
+            return winreg.QueryValueEx(key, "Desktop")[0]
         except Exception as e:
             messagebox.showerror("Erro", f"Erro ao acessar o caminho da área de trabalho: {str(e)}")
             return None
-    else:
-        home = os.path.expanduser("~")
-        desktop = os.path.join(home, "Desktop")
-        if not os.path.exists(desktop):
-            desktop = os.path.join(home, "Área de Trabalho")
-        return desktop
+    home = os.path.expanduser("~")
+    desktop = os.path.join(home, "Desktop")
+    if not os.path.exists(desktop):
+        desktop = os.path.join(home, "Área de Trabalho")
+    return desktop
+
+
+def _nome_seguro(texto):
+    return re.sub(r'[^\w.-]', '_', texto)
+
 
 def exportar():
-    if documentos:
-        desktop_dir = get_desktop_path()
-        if desktop_dir is None:
-            return
-
-        pasta_destino = os.path.join(desktop_dir, "Movimentacoes")
-        pasta_cancelados = os.path.join(pasta_destino, "Cancelado")
-
-        if not os.path.exists(pasta_destino):
-            os.makedirs(pasta_destino)
-        if not os.path.exists(pasta_cancelados):
-            os.makedirs(pasta_cancelados)
-
-        for documento in documentos:
-            try:
-                conteudo_xml = documento.get("Xml") if "Xml" in documento else documento.get("XmlTexto")
-                nome_arquivo = documento.get("ChaveAcesso", "Movimentacoes") + ".xml"
-
-                situacao = documento.get("Situacao", {})
-                descricao = situacao.get("Descricao", "Concluído").lower()
-
-                if descricao == "cancelado":
-                    caminho_area_trabalho = os.path.join(pasta_cancelados, nome_arquivo)
-                else:
-                    caminho_area_trabalho = os.path.join(pasta_destino, nome_arquivo)
-
-                with open(caminho_area_trabalho, "w", encoding="utf-8") as arquivo:
-                    arquivo.write(conteudo_xml)
-
-            except Exception as e:
-                messagebox.showerror("Erro", f"Erro ao exportar documento {documento.get('Numero')}: {str(e)}")
-
-        messagebox.showinfo("Sucesso", "Dados exportados com sucesso!")
-    else:
+    if not documentos:
         messagebox.showwarning("Aviso", "Nenhum documento encontrado. Por favor, busque primeiro.")
+        return
+    desktop_dir = get_desktop_path()
+    if desktop_dir is None:
+        return
+
+    subpasta = _nome_seguro(f"{ultima_busca['tipo']}_{ultima_busca['inicio']:%Y-%m-%d}_a_{ultima_busca['fim']:%Y-%m-%d}")
+    pasta_destino = os.path.join(desktop_dir, "Movimentacoes", subpasta)
+    pasta_cancelados = os.path.join(pasta_destino, "Cancelado")
+    os.makedirs(pasta_cancelados, exist_ok=True)
+
+    exportados, erros = 0, []
+    for indice, documento in enumerate(documentos, start=1):
+        try:
+            nome = documento["chave"] or f"{ultima_busca['tipo']}_{documento['numero'] or 'sem_numero'}_{indice}"
+            pasta = pasta_cancelados if documento["cancelado"] else pasta_destino
+            conteudo = documento["xml"]
+            if isinstance(conteudo, bytes):
+                conteudo = conteudo.decode("utf-8", errors="replace")
+            with open(os.path.join(pasta, _nome_seguro(nome) + ".xml"), "w", encoding="utf-8") as arquivo:
+                arquivo.write(str(conteudo))
+            exportados += 1
+        except Exception as e:
+            erros.append(f"Nº {documento.get('numero') or '?'}: {e}")
+
+    linhas = [(f"{exportados} XML(s) exportado(s) para:", "ok"), (pasta_destino, None)]
+    if erros:
+        linhas.append((f"{len(erros)} erro(s):", "error"))
+        linhas += [(erro, None) for erro in erros[:20]]
+    mostrar_resultado(linhas)
+
+    if erros:
+        messagebox.showwarning("Exportação", f"{exportados} exportado(s), {len(erros)} com erro. Veja o painel.")
+    else:
+        messagebox.showinfo("Sucesso", f"{exportados} XML(s) exportado(s) com sucesso!")
+    try:
+        os.startfile(pasta_destino)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Monitor de prefeituras
+# ---------------------------------------------------------------------------
 
 def configurar_tags():
     """Configura as cores das tags no widget resultado_text"""
-    resultado_text.tag_configure("ok", foreground="green", font=("Arial", 10, "bold"))
+    resultado_text.tag_configure("ok", foreground="#7CFC9A", font=("Arial", 10, "bold"))
     resultado_text.tag_configure("warning", foreground="orange", font=("Arial", 10, "bold"))
-    resultado_text.tag_configure("error", foreground="red", font=("Arial", 10, "bold"))
+    resultado_text.tag_configure("error", foreground="#FF6B6B", font=("Arial", 10, "bold"))
+
+
 def map_status(status_raw: str):
     # normaliza: minúsculas e remove tudo que não é letra (underscore, hífen, espaço, emoji…)
     s = (status_raw or "").strip().lower()
@@ -330,315 +528,415 @@ def map_status(status_raw: str):
     legivel = (status_raw or "Indefinido").replace("_", " ").replace("-", " ").title()
     return "warning", legivel
 
+
+def obter_status_prefeituras():
+    resp = requests.get(URL_MONITOR_PREFEITURAS, timeout=10)
+    resp.raise_for_status()
+    componentes = resp.json().get("components", [])
+    ordem = {"error": 0, "warning": 1, "ok": 2}
+    itens = []
+    for comp in componentes:
+        tag, status_legivel = map_status(comp.get("status", "Indefinido"))
+        itens.append((comp.get("name", "Desconhecido"), tag, status_legivel))
+    # Problemas primeiro, depois em ordem alfabética.
+    itens.sort(key=lambda item: (ordem.get(item[1], 1), item[0].lower()))
+    return itens
+
+
 def consultar_api_prefeituras():
-    try:
-        url = "https://monitorprefeituras.webmaniabr.com/v2/components.json"
-        resp = requests.get(url, timeout=10)
-
-        resultado_text.delete(1.0, tk.END)
-
-        if resp.status_code != 200:
-            resultado_text.insert(tk.END, f"Erro na API: {resp.status_code}\n", "error")
+    def concluir(itens, erro):
+        if erro:
+            mostrar_resultado([(f"Erro ao consultar API: {erro}", "error")])
             return
-
-        dados = resp.json()
-        componentes = dados.get("components", [])
-
-        if not componentes:
-            resultado_text.insert(tk.END, "Nenhum componente retornado pela API.\n", "warning")
+        if not itens:
+            mostrar_resultado([("Nenhum componente retornado pela API.", "warning")])
             return
+        problemas = sum(1 for _, tag, _ in itens if tag != "ok")
+        resumo = (f"{len(itens)} serviço(s), {problemas} com problema "
+                  f"(atualizado às {datetime.now():%H:%M})")
+        mostrar_resultado([(resumo, "error" if problemas else "ok")]
+                          + [(f"{nome}: {status}", tag) for nome, tag, status in itens])
 
-        for comp in componentes:
-            nome = comp.get("name", "Desconhecido")
-            status_raw = comp.get("status", "Indefinido")
-            tag, status_legivel = map_status(status_raw)
-            resultado_text.insert(tk.END, f"{nome}: {status_legivel}\n", tag)
+    mostrar_resultado([("Consultando monitor de prefeituras...", "warning")])
+    executar_em_segundo_plano(obter_status_prefeituras, concluir, botoes=(consultar_api_button,))
 
-    except Exception as e:
-        resultado_text.delete(1.0, tk.END)
-        resultado_text.insert(tk.END, f"Erro ao consultar API: {e}\n", "error")
 
+# ---------------------------------------------------------------------------
+# Tema visual
+# ---------------------------------------------------------------------------
+
+COR_CARD = "#0B2540"
+COR_CARD_BORDA = "#1C4569"
+COR_INPUT = "#102F4B"
+COR_INPUT_BORDA = "#24547C"
+COR_TEXTO = "#F2F7FC"
+COR_MUTED = "#9DB4C9"
+COR_TITULO = "#6ED8F5"
+COR_RESULTADO = "#061525"
+
+ESTILOS_BOTAO = {
+    # estilo: (fundo, fundo no hover, texto)
+    "primario": ("#0798D5", "#0A86BD", "#FFFFFF"),
+    "secundario": ("#16405F", "#1F5781", "#FFFFFF"),
+    "atencao": ("#33301F", "#47401F", "#F3B95F"),  # ações que alteram o sistema
+}
+FONTE = "Segoe UI"
+
+
+def _interpolar(ratio, top_color=TOP_COLOR, bottom_color=BOTTOM_COLOR):
+    return tuple(int(t + (b - t) * ratio) for t, b in zip(top_color, bottom_color))
 
 
 def create_gradient(width, height):
-    top_color = (1, 144, 246)     # Azul claro (topo)
-    bottom_color = (5, 25, 49)    # Azul escuro (base)
-
     base = Image.new('RGB', (width, height))
     for y in range(height):
-        ratio = y / (height - 1)
-        r = int(top_color[0] + (bottom_color[0] - top_color[0]) * ratio)
-        g = int(top_color[0] + (bottom_color[0] - top_color[0]) * ratio)
-        b = int(top_color[0] + (bottom_color[0] - top_color[0]) * ratio)
-        base.paste((r, g, b), (0, y, width, y + 1))
-
+        base.paste(_interpolar(y / (height - 1)), (0, y, width, y + 1))
     return base
 
-def get_gradient_color(y, height, top_color, bottom_color):
-    ratio = y / (height - 1)
-    r = int(top_color[0] + (bottom_color[0] - top_color[0]) * ratio)
-    g = int(top_color[0] + (bottom_color[0] - top_color[0]) * ratio)
-    b = int(top_color[0] + (bottom_color[0] - top_color[0]) * ratio)
+
+def get_gradient_color(y, height, top_color=TOP_COLOR, bottom_color=BOTTOM_COLOR):
+    r, g, b = _interpolar(y / (height - 1), top_color, bottom_color)
     return f'#{r:02x}{g:02x}{b:02x}'
 
-def senha_alternada():
-    now = datetime.now()
-    
-    # Extrair informações de data e hora
-    dia = now.day
-    mes = now.month
-    hora = now.hour
-    minuto = now.minute
-    
-    # Montar a senha temporária com base nas informações de data e hora
-    senha_temporaria = f"{dia:02d}{mes:02d}{hora:02d}{minuto:02d}"
-    
-    return senha_temporaria
-def fazer_login():
-    global login_sucesso
-    login_sucesso = False
 
-    def tentar_login():
-        global login_sucesso    
-        usuario = entry_usuario.get()
-        senha = entry_senha.get()
+def _fonte_pil(tamanho, negrito=False):
+    nomes = ["segoeuib.ttf", "arialbd.ttf"] if negrito else ["segoeui.ttf", "arial.ttf"]
+    for nome in nomes:
+        try:
+            return ImageFont.truetype(nome, tamanho)
+        except OSError:
+            continue
+    return ImageFont.load_default()
 
-        senha_temporaria = senha_alternada()
-        # Verificar se as credenciais estão corretas
-        if usuario == "suporte" and senha == senha_temporaria:
-            login_sucesso= True
-            messagebox.showinfo("Sucesso", "Login bem-sucedido!")
-            login_window.destroy()
-            
+
+def _hex_rgb(cor):
+    cor = cor.lstrip("#")
+    return tuple(int(cor[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _abrir_logo(caminho, altura_max, largura_max):
+    """Abre a logo recortando a margem transparente e mantendo a proporção original."""
+    try:
+        with Image.open(caminho) as imagem:
+            logo = imagem.convert("RGBA")
+    except Exception as exc:
+        print(f"Logo indisponível ({caminho}): {exc}")
+        return None
+    caixa = logo.getchannel("A").getbbox()
+    if caixa:
+        logo = logo.crop(caixa)
+    escala = min(altura_max / logo.height, largura_max / logo.width)
+    return logo.resize((max(1, round(logo.width * escala)), max(1, round(logo.height * escala))), Image.LANCZOS)
+
+
+def _texto_centralizado(desenho, largura, y, texto, fonte, cor):
+    caixa = desenho.textbbox((0, 0), texto, font=fonte)
+    desenho.text(((largura - (caixa[2] - caixa[0])) / 2 - caixa[0], y), texto, font=fonte, fill=cor)
+
+
+def montar_fundo(largura, altura, cartoes=(), logo_area=None, textos=(), selo=None):
+    """Gera o fundo da janela: degradê + cartões arredondados com sombra + logo e textos com transparência real.
+
+    Tudo é desenhado numa única imagem, então a logo e os textos se fundem ao degradê sem "caixas".
+    cartoes: lista de (x0, y0, x1, y1); logo_area: (y, altura_max, largura_max);
+    textos: lista de (y, texto, tamanho, negrito, cor); selo: (caminho, x, y, altura) para a imagem NFS-e.
+    """
+    fundo = create_gradient(largura, altura).convert("RGBA")
+    escala = 3  # super-amostragem para cantos suaves
+
+    if cartoes:
+        sombra = Image.new("RGBA", (largura, altura), (0, 0, 0, 0))
+        desenho_sombra = ImageDraw.Draw(sombra)
+        for x0, y0, x1, y1 in cartoes:
+            desenho_sombra.rounded_rectangle((x0, y0 + 4, x1, y1 + 6), radius=14, fill=(0, 8, 20, 120))
+        fundo = Image.alpha_composite(fundo, sombra.filter(ImageFilter.GaussianBlur(6)))
+
+        camada = Image.new("RGBA", (largura * escala, altura * escala), (0, 0, 0, 0))
+        desenho = ImageDraw.Draw(camada)
+        for x0, y0, x1, y1 in cartoes:
+            desenho.rounded_rectangle([c * escala for c in (x0, y0, x1, y1)], radius=12 * escala,
+                                      fill=_hex_rgb(COR_CARD) + (255,), outline=_hex_rgb(COR_CARD_BORDA) + (255,),
+                                      width=escala)
+        fundo = Image.alpha_composite(fundo, camada.resize((largura, altura), Image.LANCZOS))
+
+    desenho = ImageDraw.Draw(fundo)
+    if logo_area:
+        y_logo, altura_max, largura_max = logo_area
+        logo = _abrir_logo(CAMINHO_LOGO, altura_max, largura_max)
+        if logo:
+            fundo.alpha_composite(logo, ((largura - logo.width) // 2, y_logo))
         else:
-            messagebox.showerror("Erro", "Credenciais inválidas. Tente novamente.")
+            _texto_centralizado(desenho, largura, y_logo + altura_max // 4, "DigiSat",
+                                _fonte_pil(altura_max // 2, True), (255, 255, 255))
 
-    def on_closing():
-        if not login_sucesso:
-            if messagebox.askokcancel("Sair", "Você quer sair sem fazer login?"):
-                login_window.destroy()
-        else:
-            login_window.destroy()  
+    for y, texto, tamanho, negrito, cor in textos:
+        _texto_centralizado(desenho, largura, y, texto, _fonte_pil(tamanho, negrito), cor)
 
-    def on_closing():
-        login_window.destroy()
-   
-    # Criar a janela de login
-    login_window = tk.Tk()
-    login_window.title("Login")
-    #login_window.configure(bg='#0f55a2')
-    width, height = 500, 500
-    background_image = create_gradient(width, height)
-    background_image_tk = ImageTk.PhotoImage(background_image)
-    login_window.protocol("WM_DELETE_WINDOW", on_closing)
-    login_window.backgound_image_tk = background_image_tk
-    background_label = tk.Label(login_window, image=background_image_tk)
-    background_label.place(relheight=1, relwidth=1)
-    style = ttk.Style()
+    if selo:
+        caminho, x, y, altura_selo = selo
+        try:
+            with Image.open(caminho) as imagem:
+                img = imagem.convert("RGBA")
+            img = img.resize((round(img.width * altura_selo / img.height), altura_selo), Image.LANCZOS)
+            mascara = Image.new("L", (img.width * escala, img.height * escala), 0)
+            ImageDraw.Draw(mascara).rounded_rectangle((0, 0, *mascara.size), radius=6 * escala, fill=255)
+            img.putalpha(mascara.resize(img.size, Image.LANCZOS))
+            fundo.alpha_composite(img, (x, y))
+        except Exception as exc:
+            print(f"Selo indisponível ({caminho}): {exc}")
+
+    return ImageTk.PhotoImage(fundo.convert("RGB"))
+
+
+def configurar_estilo_ttk(janela):
+    style = ttk.Style(janela)
     style.theme_use('clam')
+    style.configure("Dark.TCombobox", fieldbackground=COR_INPUT, background=ESTILOS_BOTAO["secundario"][0],
+                    foreground=COR_TEXTO, arrowcolor=COR_TEXTO, bordercolor=COR_INPUT_BORDA,
+                    lightcolor=COR_INPUT, darkcolor=COR_INPUT, padding=4)
+    style.map("Dark.TCombobox",
+              fieldbackground=[("readonly", COR_INPUT)], foreground=[("readonly", COR_TEXTO)],
+              selectbackground=[("readonly", COR_INPUT)], selectforeground=[("readonly", COR_TEXTO)],
+              bordercolor=[("focus", ESTILOS_BOTAO["primario"][0])],
+              background=[("active", ESTILOS_BOTAO["secundario"][1])])
+    janela.option_add("*TCombobox*Listbox.background", COR_INPUT)
+    janela.option_add("*TCombobox*Listbox.foreground", COR_TEXTO)
+    janela.option_add("*TCombobox*Listbox.selectBackground", ESTILOS_BOTAO["primario"][0])
+    janela.option_add("*TCombobox*Listbox.font", (FONTE, 10))
+    style.configure("Dark.Vertical.TScrollbar", background=ESTILOS_BOTAO["secundario"][0],
+                    troughcolor=COR_RESULTADO, bordercolor=COR_RESULTADO, arrowcolor=COR_TEXTO,
+                    lightcolor=ESTILOS_BOTAO["secundario"][0], darkcolor=ESTILOS_BOTAO["secundario"][0])
+    style.map("Dark.Vertical.TScrollbar", background=[("active", ESTILOS_BOTAO["secundario"][1])])
 
-    
-    #logo
-    logo = Image.open("\\\\192.168.0.250\\Public\\Colaboradores\\Suporte\\Renan\\DigisatHomologacao\\logo.png")
-    logo = logo.resize((280, 120))
-    logo = ImageTk.PhotoImage(logo)
-    logo_label = tk.Label(login_window, image=logo, bg= get_gradient_color(80, height, (1, 144, 246), (5, 25, 49)))
-    logo_label.image = logo
-    logo_label.place(x=130, y=80)
 
-    
-    label_usuario = tk.Label(login_window, text="Usuário:", fg='White', font=("Arial", 10, "bold"), bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)))
-    label_usuario.place(x=150, y=220)
+def criar_botao(parent, texto, comando, estilo="secundario", **kwargs):
+    fundo, hover, cor_texto = ESTILOS_BOTAO[estilo]
+    botao = tk.Button(parent, text=texto, command=comando, bg=fundo, fg=cor_texto,
+                      activebackground=hover, activeforeground=cor_texto, disabledforeground="#7F98AF",
+                      relief="flat", bd=0, highlightthickness=0, cursor="hand2",
+                      font=(FONTE, 9, "bold"), padx=10, pady=7, **kwargs)
+    botao.bind("<Enter>", lambda _e: str(botao["state"]) != "disabled" and botao.config(bg=hover))
+    botao.bind("<Leave>", lambda _e: botao.config(bg=fundo))
+    return botao
 
-    entry_usuario = tk.Entry(login_window, fg='White',bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)))
-    entry_usuario.place(x=210, y=220)
 
-    label_senha = tk.Label(login_window, text="Senha:", fg='White', font=("Arial", 10, "bold"),bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)))
-    label_senha.place(x=150, y=250)
+def criar_entrada(parent, **kwargs):
+    return tk.Entry(parent, bg=COR_INPUT, fg=COR_TEXTO, insertbackground=COR_TEXTO, relief="flat",
+                    highlightthickness=1, highlightbackground=COR_INPUT_BORDA,
+                    highlightcolor=ESTILOS_BOTAO["primario"][0], font=(FONTE, 10), **kwargs)
 
-    entry_senha = tk.Entry(login_window, show="*", fg='White', bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)))
-    entry_senha.place(x=210, y=250)
 
-    button_login = tk.Button(login_window, text="Login", command=tentar_login, fg='White', bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)), bd=5, relief='ridge', font=('Helvetica',10, 'bold'))
-    button_login.pack()
-    button_login.place(x=225, y=300)
-    
-    #button_info = tk.Button(text= "!", command=exibir_conteudo_arquivo)
-    #button_info.pack()
-    #button_info.place(x=485, y=1)
+def criar_rotulo(parent, texto, muted=False, tamanho=9, negrito=False):
+    return tk.Label(parent, text=texto, bg=COR_CARD, fg=COR_MUTED if muted else COR_TEXTO,
+                    font=(FONTE, tamanho, "bold" if negrito else "normal"), anchor="w")
 
-    #Versão release
-    versao_release = "Versão 1.1.6"
-    versao_release = tk.Label(text=versao_release, fg= 'White', bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)))
-    versao_release.pack(side=tk.BOTTOM)
-    
-    #informativo suporte
-    suporte = tk.Label(text='Uso exclusivo interno suporte', fg='White', font=('Arial', 10, 'bold'),bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)))
-    suporte.pack(side=tk.BOTTOM)
 
-    # Rodapé
-    rodape_label = tk.Label(text= 'Desenvolvido por Renan Bernardi Haefliger', fg='White', font=('Arial', 10, 'bold'), bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)))
-    rodape_label.pack(side=tk.BOTTOM)
+def criar_cartao(janela, caixa, titulo):
+    """Frame dentro do cartão desenhado no fundo (mesma cor sólida, sem emendas visíveis)."""
+    x0, y0, x1, y1 = caixa
+    frame = tk.Frame(janela, bg=COR_CARD)
+    frame.place(x=x0 + 16, y=y0 + 12, width=x1 - x0 - 32, height=y1 - y0 - 24)
+    tk.Label(frame, text=titulo.upper(), bg=COR_CARD, fg=COR_TITULO, font=(FONTE, 9, "bold"),
+             anchor="w").grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+    return frame
 
-    #Icone do APP
-    icon_path = r"\\192.168.0.250\\Public\\Colaboradores\\Suporte\\Renan\\DigisatHomologacao\\icone.ico"
-    if os.path.exists(icon_path):
-        login_window.iconbitmap(icon_path)
 
-    largura= 500
-    altura= 500
-    login_window.geometry (f"{largura}x{altura}")
+# ---------------------------------------------------------------------------
+# Login
+# ---------------------------------------------------------------------------
+
+def senha_alternada(momento=None):
+    now = momento or datetime.now()
+    # Senha temporária: DDMMHHmm
+    return f"{now.day:02d}{now.month:02d}{now.hour:02d}{now.minute:02d}"
+
+
+def senha_valida(senha):
+    """Aceita a senha do minuto atual ou do minuto anterior (evita falha na virada do minuto)."""
+    agora = datetime.now()
+    return senha in (senha_alternada(agora), senha_alternada(agora - timedelta(minutes=1)))
+
+
+def fazer_login():
+    estado = {"sucesso": False}
+    largura, altura = 460, 520
+    cartao = (50, 172, 410, 398)
+
+    login_window = tk.Tk()
+    login_window.title("OneClick | Login")
+    configurar_estilo_ttk(login_window)
+    login_window.fundo = montar_fundo(
+        largura, altura, cartoes=[cartao], logo_area=(52, 80, 260),
+        textos=[(142, "Central de Ferramentas do Suporte", 11, False, (220, 235, 248)),
+                (446, "Uso exclusivo interno suporte", 9, True, (230, 238, 246)),
+                (466, "Desenvolvido por Renan Bernardi Haefliger", 9, False, (175, 195, 214)),
+                (486, VERSAO, 9, False, (140, 165, 190))])
+    tk.Label(login_window, image=login_window.fundo, bd=0).place(x=0, y=0, relwidth=1, relheight=1)
+
+    frame = criar_cartao(login_window, cartao, "Acesso restrito")
+    frame.columnconfigure(0, weight=1)
+    criar_rotulo(frame, "Usuário").grid(row=1, column=0, sticky="w")
+    entry_usuario = criar_entrada(frame)
+    entry_usuario.grid(row=2, column=0, sticky="ew", ipady=5, pady=(2, 10))
+    criar_rotulo(frame, "Senha").grid(row=3, column=0, sticky="w")
+    entry_senha = criar_entrada(frame, show="•")
+    entry_senha.grid(row=4, column=0, sticky="ew", ipady=5, pady=(2, 16))
+
+    def tentar_login(_event=None):
+        if entry_usuario.get().strip().lower() == "suporte" and senha_valida(entry_senha.get().strip()):
+            estado["sucesso"] = True
+            login_window.destroy()
+        else:
+            messagebox.showerror("Erro", "Credenciais inválidas. Tente novamente.", parent=login_window)
+            entry_senha.delete(0, tk.END)
+            entry_senha.focus_set()
+
+    criar_botao(frame, "Entrar", tentar_login, "primario").grid(row=5, column=0, sticky="ew")
+
+    entry_usuario.bind("<Return>", lambda _e: entry_senha.focus_set())
+    entry_senha.bind("<Return>", tentar_login)
+    entry_usuario.focus_set()
+
+    login_window.protocol("WM_DELETE_WINDOW", login_window.destroy)
+    aplicar_icone(login_window)
+    _centralizar(login_window, largura, altura)
     login_window.resizable(False, False)
     login_window.mainloop()
 
-    return login_sucesso    
+    return estado["sucesso"]
 
-if fazer_login():
-         
+
+def _centralizar(janela, largura, altura):
+    x = max(0, (janela.winfo_screenwidth() - largura) // 2)
+    y = max(0, (janela.winfo_screenheight() - altura) // 2 - 20)
+    janela.geometry(f"{largura}x{altura}+{x}+{y}")
+
+
+# ---------------------------------------------------------------------------
+# Janela principal
+# ---------------------------------------------------------------------------
+
+def abrir_janela_assistente():
+    try:
+        from assistente_ia.interface import abrir_assistente
+        abrir_assistente(root)
+    except Exception as e:
+        messagebox.showerror("Assistente IA", f"Não foi possível abrir o assistente: {e}")
+
+
+def limpar_resultado():
+    resultado_text.delete(1.0, tk.END)
+
+
+if __name__ == "__main__":
+    if not fazer_login():
+        print("Não logado")
+        raise SystemExit(0)
+
+    LARGURA, ALTURA = 760, 740
+    CARD_CIDADES = (20, 124, 740, 206)
+    CARD_XML = (20, 218, 374, 444)
+    CARD_FERRAMENTAS = (386, 218, 740, 444)
+    CARD_RESULTADOS = (20, 456, 740, 668)
+
     root = tk.Tk()
     root.title("OneClick")
-    #root.configure(bg='#0f55a2')
-    width, height = 720,760
-    background_image = create_gradient(width, height)
-    background_image_tk = ImageTk.PhotoImage(background_image)
-    
+    configurar_estilo_ttk(root)
+    root.fundo = montar_fundo(
+        LARGURA, ALTURA,
+        cartoes=[CARD_CIDADES, CARD_XML, CARD_FERRAMENTAS, CARD_RESULTADOS],
+        logo_area=(16, 72, 240),
+        textos=[(94, "Central de Ferramentas do Suporte", 11, False, (220, 235, 248)),
+                (684, "Desenvolvido por Renan Bernardi Haefliger", 9, True, (225, 235, 245)),
+                (704, f"{VERSAO}  •  Uso exclusivo interno suporte", 9, False, (150, 175, 198))],
+        selo=(CAMINHO_NFSE, 20, 686, 38))
+    tk.Label(root, image=root.fundo, bd=0).place(x=0, y=0, relwidth=1, relheight=1)
+    aplicar_icone(root)
 
-
-    # Manter referências aos objetos PhotoImage
-    root.background_image_tk = background_image_tk
-
-    background_label = tk.Label(root, image=background_image_tk)
-    background_label.place(relwidth=1, relheight=1)
-
-    # Calcular a cor do gradiente na posição do logo
-    logo_y_position = 80
-    top_color = (1, 144, 246)
-    bottom_color = (5, 25, 49)
-    logo_bg_color = get_gradient_color(logo_y_position, height, top_color, bottom_color)
-
-
-    #Icone do APP
-    icon_path =r"\\192.168.0.250\\Public\\Colaboradores\\Suporte\\Renan\\DigisatHomologacao\\icone.ico"
-    if os.path.exists(icon_path):
-        root.iconbitmap(icon_path)
-        
-    # Logo da Digisat
-    logo = Image.open("\\\\192.168.0.250\\Public\\Colaboradores\\Suporte\\Renan\\DigisatHomologacao\\logo.png")
-    logo = logo.resize((250, 100))
-    logo = ImageTk.PhotoImage(logo)
-    logo_label = tk.Label(root, image=logo, bg=get_gradient_color(90, height, (1, 144, 246), (5, 25, 49)))
-    logo_label.image = logo
-    logo_label.pack()
-    
-
-    #Logo NFS-e
-    NFSe = Image.open("\\\\192.168.0.250\\Public\\Colaboradores\\Suporte\\Renan\\NFSe.jpg")
-    NFSe = NFSe.resize((70, 50))
-    NFSe = ImageTk.PhotoImage(NFSe)
-    NFSe_label = tk.Label(root, image=NFSe, bg=logo_bg_color)
-    NFSe_label.image = NFSe
-    NFSe_label.pack()
-    NFSe_label.place(x=0, y=708)
-
-
-        # Frame para a entrada de cidade
-    pesquisa_frame = tk.Frame(root, bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)))
-    pesquisa_frame.pack(pady=1)
-
-    cidade_label = tk.Label(pesquisa_frame, text="Cidade + UF:", fg='White', font=("Arial", 10, "bold"), bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)))
-    cidade_label.grid(row=0, column=0, padx=(0, 8), sticky='e')
-
-    cidade_entry = tk.Entry(pesquisa_frame, width=24)
-    cidade_entry.grid(row=0, column=1, sticky='w')
+    # --- Cartão: Consulta de cidades NFS-e
+    frame_cidades = criar_cartao(root, CARD_CIDADES, "Consulta de cidades NFS-e")
+    frame_cidades.columnconfigure(1, weight=1)
+    criar_rotulo(frame_cidades, "Cidade + UF ou código IBGE").grid(row=1, column=0, sticky="w", padx=(0, 10))
+    cidade_entry = criar_entrada(frame_cidades)
+    cidade_entry.grid(row=1, column=1, sticky="ew", ipady=5, padx=(0, 10))
     cidade_entry.bind("<Return>", lambda event: pesquisar_cidade_homologada())
+    cidade_entry.focus_set()
+    criar_botao(frame_cidades, "Cidades Homologadas", pesquisar_cidade_homologada, "primario").grid(
+        row=1, column=2, padx=(0, 8))
+    criar_botao(frame_cidades, "Emissor Nacional", pesquisar_cidade_nacional, "secundario").grid(row=1, column=3)
 
+    # --- Cartão: Busca de XML
+    frame_xml = criar_cartao(root, CARD_XML, "Busca e exportação de XML")
+    frame_xml.columnconfigure(1, weight=1)
     var_tipo_busca = tk.StringVar(value="CF-e")
-    tipo_busca_label = tk.Label(root, text="Tipo de Busca:", fg='White', bg=get_gradient_color(420, height, (1, 144, 246), (5, 25, 49)), font=('Arial', 10, 'bold'))
-    tipo_busca_label.place(x=165, y=420)
+    criar_rotulo(frame_xml, "Tipo de documento").grid(row=1, column=0, sticky="w", pady=4)
+    ttk.Combobox(frame_xml, textvariable=var_tipo_busca, values=TIPOS_BUSCA, state="readonly",
+                 style="Dark.TCombobox", font=(FONTE, 10)).grid(row=1, column=1, sticky="ew", pady=4)
 
-    option_menu = tk.OptionMenu(root, var_tipo_busca, "CF-e", "NFC-e", "NF-e Saída", "NF-e Entrada")
-    option_menu.place(x=263, y=410)
-    option_menu.config(bg=get_gradient_color(410, height, (1, 144, 246), (5, 25, 49)), fg='White')
+    criar_rotulo(frame_xml, "Data início").grid(row=2, column=0, sticky="w", pady=4)
+    entry_data_inicio = criar_entrada(frame_xml)
+    entry_data_inicio.grid(row=2, column=1, sticky="ew", ipady=4, pady=4)
 
-    # Campos de data alinhados em grade: rótulos à direita e entradas na mesma coluna
-    datas_frame = tk.Frame(root, bg=get_gradient_color(445, height, (1, 144, 246), (5, 25, 49)))
-    datas_frame.place(x=100, y=440)
+    criar_rotulo(frame_xml, "Data fim").grid(row=3, column=0, sticky="w", pady=4)
+    entry_data_fim = criar_entrada(frame_xml)
+    entry_data_fim.grid(row=3, column=1, sticky="ew", ipady=4, pady=4)
 
-    label_data_inicio = tk.Label(datas_frame, text="Data Início (AAAA-MM-DD):", fg='White', bg=get_gradient_color(445, height, (1, 144, 246), (5, 25, 49)), font=('Arial', 10, 'bold'))
-    label_data_inicio.grid(row=0, column=0, sticky='e', padx=(0, 8), pady=3)
+    criar_rotulo(frame_xml, "Formato: AAAA-MM-DD ou DD/MM/AAAA", muted=True, tamanho=8).grid(
+        row=4, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
-    entry_data_inicio = tk.Entry(datas_frame, width=18)
-    entry_data_inicio.grid(row=0, column=1, sticky='w', pady=3)
+    # Período padrão: do primeiro dia do mês até hoje
+    hoje = datetime.now()
+    entry_data_inicio.insert(0, hoje.replace(day=1).strftime("%Y-%m-%d"))
+    entry_data_fim.insert(0, hoje.strftime("%Y-%m-%d"))
+    entry_data_fim.bind("<Return>", lambda event: buscar())
 
-    label_data_fim = tk.Label(datas_frame, text="Data Fim (AAAA-MM-DD):", fg='White', bg=get_gradient_color(465, height, (1, 144, 246), (5, 25, 49)), font=('Arial', 10, 'bold'))
-    label_data_fim.grid(row=1, column=0, sticky='e', padx=(0, 8), pady=3)
+    botoes_xml = tk.Frame(frame_xml, bg=COR_CARD)
+    botoes_xml.grid(row=5, column=0, columnspan=2, sticky="ew")
+    botoes_xml.columnconfigure((0, 1), weight=1, uniform="xml")
+    button_buscar = criar_botao(botoes_xml, "Buscar XML", buscar, "primario")
+    button_buscar.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+    button_exportar = criar_botao(botoes_xml, "Exportar XML", exportar, "secundario")
+    button_exportar.grid(row=0, column=1, sticky="ew", padx=(5, 0))
 
-    entry_data_fim = tk.Entry(datas_frame, width=18)
-    entry_data_fim.grid(row=1, column=1, sticky='w', pady=3)
+    # --- Cartão: Ferramentas do sistema
+    frame_ferramentas = criar_cartao(root, CARD_FERRAMENTAS, "Ferramentas do sistema")
+    frame_ferramentas.columnconfigure((0, 1), weight=1, uniform="ferr")
+    frame_ferramentas.rowconfigure((1, 2, 3), weight=1)
 
-    # Botão para buscar os CF-e
-    button_buscar = tk.Button(root, text="Buscar XML", command=buscar, fg='White', bg=get_gradient_color(565, height, (1, 144, 246), (5, 25, 49)))
-    button_buscar.pack()
-    button_buscar.place(x=328, y=565)
+    assistente_ia_button = criar_botao(frame_ferramentas, "Assistente IA", abrir_janela_assistente, "primario")
+    consultar_api_button = criar_botao(frame_ferramentas, "Status Prefeituras", consultar_api_prefeituras)
+    executar_backup_button = criar_botao(frame_ferramentas, "Fazer Backup", executar_backup)
+    repair_mongo_button = criar_botao(frame_ferramentas, "Reparar Mongo", repair_mongo, "atencao")
+    parar_servicos_button = criar_botao(frame_ferramentas, "Parar Serviços", parar_servicos, "atencao")
+    conceder_permissao_button = criar_botao(frame_ferramentas, "Conceder Permissões", conceder_permissao, "atencao")
 
-    # Botão para exportar os CF-e
-    button_exportar = tk.Button(root, text="Exportar XML", command=exportar, fg='White', bg=get_gradient_color(565, height, (1, 144, 246), (5, 25, 49)))
-    button_exportar.pack()
-    button_exportar.place(x=399, y=565)
+    grade = [(assistente_ia_button, consultar_api_button),
+             (executar_backup_button, repair_mongo_button),
+             (parar_servicos_button, conceder_permissao_button)]
+    for linha, (esquerda, direita) in enumerate(grade, start=1):
+        esquerda.grid(row=linha, column=0, sticky="nsew", padx=(0, 5), pady=4)
+        direita.grid(row=linha, column=1, sticky="nsew", padx=(5, 0), pady=4)
 
-    # Botão para pesquisar as cidades
-    pesquisar_button_arquivo1 = tk.Button(pesquisa_frame, text="Pesquisar (Cidades Homologadas)", command=pesquisar_cidade_homologada, fg='White', bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)), bd=4, relief='groove')
-    pesquisar_button_arquivo1.grid(row=0, column=2, padx=8)
+    # --- Cartão: Resultados
+    frame_resultados = criar_cartao(root, CARD_RESULTADOS, "Resultados")
+    frame_resultados.columnconfigure(0, weight=1)
+    frame_resultados.rowconfigure(1, weight=1)
+    tk.Button(frame_resultados, text="Limpar", command=limpar_resultado, bg=COR_CARD, fg=COR_MUTED,
+              activebackground=COR_CARD, activeforeground=COR_TEXTO, relief="flat", bd=0,
+              highlightthickness=0, cursor="hand2", font=(FONTE, 8, "bold")).grid(
+        row=0, column=0, columnspan=2, sticky="e", pady=(0, 6))
 
-    pesquisar_button_arquivo2 = tk.Button(pesquisa_frame, text="Pesquisar (No Nacional)", command=pesquisar_cidade_nacional, fg='White', bg=get_gradient_color(100, height, (1, 144, 246), (5, 25, 49)), bd=4, relief='groove')
-    pesquisar_button_arquivo2.grid(row=0, column=3)
-
-    # Botão para parar os serviços
-    parar_servicos_button = tk.Button(root, text="Parar Serviços", command=parar_servicos, fg='White', bg=get_gradient_color(565, height, (1, 144, 246), (5, 25, 49)))
-    parar_servicos_button.pack()
-    parar_servicos_button.place(x=480, y=565)
-
-    # Botão para conceder permissões
-    conceder_permissao_button = tk.Button(root, text="Conceder Permissões", command=conceder_permissao, fg='White', bg=get_gradient_color(565, height, (1, 144, 246), (5, 25, 49)))
-    conceder_permissao_button.pack()
-    conceder_permissao_button.place(x=205, y=565)
-
-    # Botão para gerar backup do sistema
-    executar_backup_button = tk.Button(root, text="Fazer Backup", command=executar_backup, fg='White', bg=get_gradient_color(565, height, (1, 144, 246), (5, 25, 49)))
-    executar_backup_button.pack()
-    executar_backup_button.place(x=35, y=565)
-
-    # Botão para reparar o mongo e também para serviços
-    repair_mongo_button = tk.Button(root, text="Reparar Mongo", command=repair_mongo, fg='White', bg=get_gradient_color(565, height, (1, 144, 246), (5, 25, 49)))
-    repair_mongo_button.pack()
-    repair_mongo_button.place(x=113, y=565)
-
-    # Botão para consultar API de prefeituras
-    consultar_api_button = tk.Button(root, text="Consultar API Prefeituras", command=consultar_api_prefeituras, fg='White', bg=get_gradient_color(565, height, (1, 144, 246), (5, 25, 49)))
-    consultar_api_button.pack()
-    consultar_api_button.place(x=560, y=565)
-
-    # Frame para exibir resultados
-    resultado_frame = tk.Frame(root, bg='#0f55a2')
-    resultado_frame.pack(pady=20, padx=10)
-
-    resultado_text = tk.Text(resultado_frame, width=40, height=8, padx=35, pady=35, fg='White', font=("Arial", 10, 'bold'), bg=get_gradient_color(600, height, (1, 144, 246), (5, 25, 49)))
-    resultado_text.pack(side=tk.BOTTOM)
+    resultado_text = tk.Text(frame_resultados, wrap="word", relief="flat", bd=0, padx=12, pady=10,
+                             bg=COR_RESULTADO, fg=COR_TEXTO, insertbackground=COR_TEXTO,
+                             font=(FONTE, 10), highlightthickness=0)
+    resultado_text.grid(row=1, column=0, sticky="nsew")
+    resultado_scroll = ttk.Scrollbar(frame_resultados, orient="vertical", command=resultado_text.yview,
+                                     style="Dark.Vertical.TScrollbar")
+    resultado_scroll.grid(row=1, column=1, sticky="ns")
+    resultado_text.configure(yscrollcommand=resultado_scroll.set)
 
     configurar_tags()
-    # Versão release
-    versao_release = "Versão 1.1.6"
-    versao_release = tk.Label(root, text=versao_release, fg='White', bg=get_gradient_color(700, height, (1, 144, 246), (5, 25, 49)))
-    versao_release.pack(side=tk.BOTTOM)
 
-    # Rodapé
-    rodape_label = tk.Label(root, text='Desenvolvido por Renan Bernardi Haefliger', bg=get_gradient_color(720, height, (1, 144, 246), (5, 25, 49)), fg='White', font=('Arial', 10, 'bold'))
-    rodape_label.pack(side=tk.BOTTOM)
-
-    largura = 720
-    altura = 760
-    root.geometry(f"{largura}x{altura}")
+    _centralizar(root, LARGURA, ALTURA)
     root.resizable(False, False)
     root.mainloop()
-else:
-    print("Não logado")
